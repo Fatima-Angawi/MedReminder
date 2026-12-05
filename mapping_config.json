@@ -1,0 +1,409 @@
+{
+  "config_version": "1.0",
+  "source": {
+    "name": "eicu_crd_demo",
+    "version": "2.0.1",
+    "description": "eICU Collaborative Research Database Demo (PhysioNet, ODbL v1.0)",
+    "path": "data/raw",
+    "file_format": "csv.gz"
+  },
+  "time_reference": {
+    "description": "eICU stores times as minutes from ICU admission. Real datetime = base_date + ICU admission clock time + visit shift + offset.",
+    "source_table": "patient",
+    "key_column": "patientunitstayid",
+    "admit_time_column": "unitadmittime24",
+    "visit_number_column": "unitvisitnumber",
+    "base_date": "2026-12-05",
+    "days_between_visits": 7,
+    "offset_unit": "minutes"
+  },
+  "transforms": {
+    "copy": "Take the source value as is",
+    "value_mapping": "Replace source values using the value_mapping dictionary, then cast to type",
+    "normalize_text": "Upper case and trim spaces",
+    "extract_unit": "Keep the unit text from a dose value, e.g. '25 mg' -> 'mg'",
+    "parse_frequency": "Convert a frequency text to hours between doses using frequency_map and patterns; null if not scheduled",
+    "offset_to_datetime": "Convert a minutes offset to a datetime using time_reference",
+    "generate_id": "Sequential integer starting at 1",
+    "lookup": "Find the matching row in another entity and return one of its fields"
+  },
+  "entities": {
+    "Patient": {
+      "source_table": "patient",
+      "file": "patient.csv.gz",
+      "primary_key": "patient_id",
+      "fields": {
+        "patient_id": {
+          "source_column": "patientunitstayid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy"
+        },
+        "ehr_stay_id": {
+          "source_column": "patientunitstayid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy"
+        },
+        "gender": {
+          "source_column": "gender",
+          "type": "string",
+          "required": false,
+          "pre_transform": "normalize_text",
+          "transform": "value_mapping",
+          "value_mapping": {
+            "MALE": "male",
+            "FEMALE": "female",
+            "UNKNOWN": "unknown"
+          },
+          "allowed_values": [
+            "male",
+            "female",
+            "unknown"
+          ]
+        },
+        "age": {
+          "source_column": "age",
+          "type": "integer",
+          "required": false,
+          "transform": "value_mapping",
+          "value_mapping": {
+            "> 89": 90
+          }
+        },
+        "phone": {
+          "source_column": null,
+          "type": "string",
+          "required": false,
+          "transform": null,
+          "note": "No source in eICU; filled at registration"
+        },
+        "discharge_location": {
+          "source_column": "hospitaldischargelocation",
+          "type": "string",
+          "required": false,
+          "transform": "copy",
+          "note": "Where the patient went after hospital discharge (Home, Other Hospital, Death, ...). Follow-ups are booked only for Home."
+        },
+        "discharge_status": {
+          "source_column": "hospitaldischargestatus",
+          "type": "string",
+          "required": false,
+          "transform": "copy",
+          "allowed_values": [
+            "Alive",
+            "Expired"
+          ],
+          "note": "Alive / Expired. Expired patients never get appointment reminders."
+        },
+        "discharge_date": {
+          "source_column": "hospitaldischargeoffset",
+          "type": "datetime",
+          "required": false,
+          "transform": "offset_to_datetime",
+          "note": "Hospital discharge time; the follow-up is booked relative to this date"
+        }
+      }
+    },
+    "Medication": {
+      "source_table": "medication",
+      "file": "medication.csv.gz",
+      "primary_key": "medication_id",
+      "row_filters": [
+        {
+          "column": "drugordercancelled",
+          "operator": "not_equals",
+          "value": "Yes"
+        },
+        {
+          "column": "drugname",
+          "operator": "not_null"
+        }
+      ],
+      "distinct_on": "name",
+      "fields": {
+        "medication_id": {
+          "source_column": null,
+          "type": "integer",
+          "required": true,
+          "transform": "generate_id",
+          "note": "drughiclseqno is missing for some rows, so it is not used as the ID"
+        },
+        "name": {
+          "source_column": "drugname",
+          "type": "string",
+          "required": true,
+          "transform": "normalize_text"
+        },
+        "dosage_unit": {
+          "source_column": "dosage",
+          "type": "string",
+          "required": false,
+          "transform": "extract_unit",
+          "aggregate": "most_common"
+        }
+      }
+    },
+    "MedicationPlan": {
+      "source_table": "medication",
+      "file": "medication.csv.gz",
+      "primary_key": "plan_id",
+      "depends_on": [
+        "Patient",
+        "Medication"
+      ],
+      "row_filters": [
+        {
+          "column": "drugordercancelled",
+          "operator": "not_equals",
+          "value": "Yes"
+        },
+        {
+          "column": "drugname",
+          "operator": "not_null"
+        }
+      ],
+      "fields": {
+        "plan_id": {
+          "source_column": "medicationid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy"
+        },
+        "patient_id": {
+          "source_column": "patientunitstayid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy",
+          "foreign_key": "Patient.patient_id"
+        },
+        "medication_id": {
+          "source_column": "drugname",
+          "type": "integer",
+          "required": true,
+          "transform": "lookup",
+          "pre_transform": "normalize_text",
+          "lookup": {
+            "entity": "Medication",
+            "match_field": "name",
+            "return_field": "medication_id"
+          },
+          "foreign_key": "Medication.medication_id"
+        },
+        "daily_dose": {
+          "source_column": "dosage",
+          "type": "string",
+          "required": false,
+          "transform": "copy"
+        },
+        "interval_hours": {
+          "source_column": "frequency",
+          "type": "float",
+          "required": false,
+          "transform": "parse_frequency",
+          "frequency_map": {
+            "DAILY": 24,
+            "QD": 24,
+            "ONCE DAILY": 24,
+            "BID": 12,
+            "TID": 8,
+            "QID": 6,
+            "Q24H": 24,
+            "QHS": 24,
+            "QAM": 24,
+            "QPM": 24
+          },
+          "patterns": [
+            "Q\\s*(\\d+)\\s*H",
+            "EVERY\\s*(\\d+)\\s*H"
+          ],
+          "unscheduled_keywords": [
+            "PRN",
+            "ONCE",
+            "STAT",
+            "CONTINUOUS"
+          ]
+        },
+        "route": {
+          "source_column": "routeadmin",
+          "type": "string",
+          "required": false,
+          "transform": "copy"
+        },
+        "start_date": {
+          "source_column": "drugstartoffset",
+          "type": "datetime",
+          "required": true,
+          "transform": "offset_to_datetime"
+        },
+        "end_date": {
+          "source_column": "drugstopoffset",
+          "type": "datetime",
+          "required": false,
+          "transform": "offset_to_datetime",
+          "note": "If missing or before start_date, the reminder logic uses start_date + 7 days"
+        }
+      }
+    },
+    "Allergy": {
+      "source_table": "allergy",
+      "file": "allergy.csv.gz",
+      "primary_key": "allergy_id",
+      "depends_on": [
+        "Patient"
+      ],
+      "fields": {
+        "allergy_id": {
+          "source_column": "allergyid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy"
+        },
+        "patient_id": {
+          "source_column": "patientunitstayid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy",
+          "foreign_key": "Patient.patient_id"
+        },
+        "allergen": {
+          "source_column": "allergyname",
+          "type": "string",
+          "required": true,
+          "transform": "copy"
+        },
+        "allergy_type": {
+          "source_column": "allergytype",
+          "type": "string",
+          "required": false,
+          "transform": "copy"
+        }
+      }
+    },
+    "LabResult": {
+      "source_table": "lab",
+      "file": "lab.csv.gz",
+      "primary_key": "lab_id",
+      "depends_on": [
+        "Patient"
+      ],
+      "row_filters": [
+        {
+          "column": "labname",
+          "operator": "in",
+          "value": [
+            "creatinine",
+            "BUN",
+            "potassium",
+            "sodium",
+            "glucose",
+            "PT - INR",
+            "ALT (SGPT)",
+            "AST (SGOT)",
+            "Hgb",
+            "platelets x 1000"
+          ]
+        }
+      ],
+      "fields": {
+        "lab_id": {
+          "source_column": "labid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy"
+        },
+        "patient_id": {
+          "source_column": "patientunitstayid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy",
+          "foreign_key": "Patient.patient_id"
+        },
+        "lab_name": {
+          "source_column": "labname",
+          "type": "string",
+          "required": true,
+          "transform": "copy"
+        },
+        "result": {
+          "source_column": "labresult",
+          "type": "float",
+          "required": false,
+          "transform": "copy"
+        },
+        "unit": {
+          "source_column": "labmeasurenamesystem",
+          "type": "string",
+          "required": false,
+          "transform": "copy"
+        },
+        "result_at": {
+          "source_column": "labresultoffset",
+          "type": "datetime",
+          "required": true,
+          "transform": "offset_to_datetime"
+        }
+      }
+    },
+    "Diagnosis": {
+      "source_table": "diagnosis",
+      "file": "diagnosis.csv.gz",
+      "primary_key": "diagnosis_id",
+      "depends_on": [
+        "Patient"
+      ],
+      "fields": {
+        "diagnosis_id": {
+          "source_column": "diagnosisid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy"
+        },
+        "patient_id": {
+          "source_column": "patientunitstayid",
+          "type": "integer",
+          "required": true,
+          "transform": "copy",
+          "foreign_key": "Patient.patient_id"
+        },
+        "diagnosis_text": {
+          "source_column": "diagnosisstring",
+          "type": "string",
+          "required": true,
+          "transform": "copy"
+        },
+        "icd_code": {
+          "source_column": "icd9code",
+          "type": "string",
+          "required": false,
+          "transform": "copy"
+        },
+        "priority": {
+          "source_column": "diagnosispriority",
+          "type": "string",
+          "required": false,
+          "transform": "copy",
+          "allowed_values": [
+            "Primary",
+            "Major",
+            "Other"
+          ]
+        },
+        "diagnosed_at": {
+          "source_column": "diagnosisoffset",
+          "type": "datetime",
+          "required": true,
+          "transform": "offset_to_datetime"
+        }
+      }
+    }
+  },
+  "system_entities": {
+    "description": "Created and filled by the system at run time; not mapped from the EHR.",
+    "entities": [
+      "Appointment",
+      "Reminder",
+      "DoseLog"
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+# eICU patient-level data (licensed, must not be redistributed) and everything derived from it
+Data/
+*.db
+
+# Python / tooling
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
